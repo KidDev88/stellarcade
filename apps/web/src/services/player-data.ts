@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useWalletStatus } from "../hooks/useWalletStatus";
 import { ApiClient, type QuestProgressDto, type RecentGameItem } from "./typed-api-sdk";
 
@@ -220,6 +220,10 @@ function mapRecentGame(dto: RecentGameItem): SettledRound {
  * never shown as belonging to the new wallet, even if the new wallet's
  * request is still pending or has failed.
  *
+ * `refetch` re-requests the current wallet's first page with a stable
+ * identity; calls made while a request is already in flight are ignored so
+ * overlapping retries collapse into one request.
+ *
  * Returned statistics derived by callers are scoped to the loaded rows only.
  */
 export function useSettledRounds(
@@ -230,6 +234,7 @@ export function useSettledRounds(
   hasMore: boolean;
   isLoadingMore: boolean;
   loadMore: () => void;
+  refetch: () => void;
 } {
   const wallet = useWalletStatus();
   const player = playerOverride !== undefined ? playerOverride : wallet.address;
@@ -241,8 +246,15 @@ export function useSettledRounds(
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
 
   const seqRef = useRef(0);
+  const inFlightRef = useRef(false);
+
+  const refetch = useCallback(() => {
+    if (inFlightRef.current) return;
+    setReloadToken((token) => token + 1);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -256,6 +268,7 @@ export function useSettledRounds(
       setNextCursor(null);
       setHasMore(false);
       setIsLoadingMore(false);
+      inFlightRef.current = false;
       return;
     }
 
@@ -264,6 +277,7 @@ export function useSettledRounds(
     setNextCursor(null);
     setHasMore(false);
     setIsLoadingMore(false);
+    inFlightRef.current = true;
 
     const client = new ApiClient();
     client
@@ -288,13 +302,14 @@ export function useSettledRounds(
       .finally(() => {
         if (active && seq === seqRef.current) {
           setIsLoading(false);
+          inFlightRef.current = false;
         }
       });
 
     return () => {
       active = false;
     };
-  }, [player]);
+  }, [player, reloadToken]);
 
   const loadMore = () => {
     if (!player || owner !== player || !hasMore || !nextCursor || isLoading || isLoadingMore) {
@@ -306,6 +321,7 @@ export function useSettledRounds(
     const isCurrent = () => seq === seqRef.current;
     setIsLoadingMore(true);
     setError(undefined);
+    inFlightRef.current = true;
 
     const client = new ApiClient();
     client
@@ -334,6 +350,7 @@ export function useSettledRounds(
       .finally(() => {
         if (isCurrent()) {
           setIsLoadingMore(false);
+          inFlightRef.current = false;
         }
       });
   };
@@ -346,19 +363,33 @@ export function useSettledRounds(
     hasMore,
     isLoadingMore,
     loadMore,
+    refetch,
   };
 }
 
 /**
  * Player standings by net winnings.
  * Loads rankings from GET /api/leaderboard.
+ *
+ * `refetch` re-requests the current game/limit scope with a stable identity;
+ * calls made while a request is already in flight are ignored so overlapping
+ * retries collapse into one request. The board is global, so no wallet
+ * identity boundary applies to its rows.
  */
 export function useLeaderboard(
   opts?: { game?: string; limit?: number },
-): Collection<LeaderboardEntry> & { error?: string } {
+): Collection<LeaderboardEntry> & { error?: string; refetch: () => void } {
   const [items, setItems] = useState<LeaderboardEntry[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [reloadToken, setReloadToken] = useState(0);
+
+  const inFlightRef = useRef(false);
+
+  const refetch = useCallback(() => {
+    if (inFlightRef.current) return;
+    setReloadToken((token) => token + 1);
+  }, []);
 
   const game = opts?.game;
   const limit = opts?.limit ?? 50;
@@ -367,6 +398,7 @@ export function useLeaderboard(
     let active = true;
     setIsLoading(true);
     setError(undefined);
+    inFlightRef.current = true;
 
     const client = new ApiClient();
     client
@@ -401,15 +433,16 @@ export function useLeaderboard(
       .finally(() => {
         if (active) {
           setIsLoading(false);
+          inFlightRef.current = false;
         }
       });
 
     return () => {
       active = false;
     };
-  }, [game, limit]);
+  }, [game, limit, reloadToken]);
 
-  return { items, isLoading, error };
+  return { items, isLoading, error, refetch };
 }
 
 /**
@@ -429,10 +462,14 @@ export function useTournaments(): Collection<Tournament> {
  * changes, the previous wallet's progress is replaced by the default catalog
  * immediately and is never shown as belonging to the new wallet, even while
  * the new wallet's request is pending or has failed.
+ *
+ * `refetch` re-requests the current wallet's progress with a stable
+ * identity; calls made while a request is already in flight are ignored so
+ * overlapping retries collapse into one request.
  */
 export function useQuests(
   playerOverride?: string | null,
-): Collection<Quest> & { error?: string } {
+): Collection<Quest> & { error?: string; refetch: () => void } {
   const wallet = useWalletStatus();
   const player = playerOverride !== undefined ? playerOverride : wallet.address;
 
@@ -440,6 +477,14 @@ export function useQuests(
   const [owner, setOwner] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(player));
   const [error, setError] = useState<string | undefined>(undefined);
+  const [reloadToken, setReloadToken] = useState(0);
+
+  const inFlightRef = useRef(false);
+
+  const refetch = useCallback(() => {
+    if (inFlightRef.current) return;
+    setReloadToken((token) => token + 1);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -449,11 +494,13 @@ export function useQuests(
       setOwner(null);
       setIsLoading(false);
       setError(undefined);
+      inFlightRef.current = false;
       return;
     }
 
     setIsLoading(true);
     setError(undefined);
+    inFlightRef.current = true;
 
     const client = new ApiClient();
     client
@@ -475,15 +522,16 @@ export function useQuests(
       .finally(() => {
         if (active) {
           setIsLoading(false);
+          inFlightRef.current = false;
         }
       });
 
     return () => {
       active = false;
     };
-  }, [player]);
+  }, [player, reloadToken]);
 
-  return { items: owner === player ? items : mapQuests(null), isLoading, error };
+  return { items: owner === player ? items : mapQuests(null), isLoading, error, refetch };
 }
 
 /**

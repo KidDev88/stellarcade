@@ -695,3 +695,185 @@ describe("wallet transitions clear prior-wallet rows", () => {
   });
 });
 
+describe("refetch actions", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("recovers failed history, quests and leaderboard reads through refetch", async () => {
+    vi.spyOn(ApiClient.prototype, "getRecentGames")
+      .mockResolvedValueOnce({
+        success: false,
+        error: {
+          code: "API_NETWORK_ERROR",
+          message: "history down",
+          category: "network",
+          severity: "terminal",
+          domain: "api",
+        },
+      })
+      .mockResolvedValueOnce(recentGamesPage([7]));
+    vi.spyOn(ApiClient.prototype, "getQuests")
+      .mockResolvedValueOnce({
+        success: false,
+        error: {
+          code: "API_NETWORK_ERROR",
+          message: "quests down",
+          category: "network",
+          severity: "terminal",
+          domain: "api",
+        },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: [{ questId: "daily-login", progress: 1, target: 1, claimed: false, streak: 1 }],
+      });
+    vi.spyOn(ApiClient.prototype, "getLeaderboard")
+      .mockResolvedValueOnce({
+        success: false,
+        error: {
+          code: "API_SERVER_ERROR",
+          message: "board down",
+          category: "server",
+          severity: "retryable",
+          domain: "api",
+        },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: [{ rank: 1, playerAddress: "GBALICE123456789012345678901234567890123456789012345678", score: "12.5" }],
+      });
+
+    const { result } = renderHook(() => ({
+      rounds: useSettledRounds("GALICE123"),
+      quests: useQuests("GALICE123"),
+      leaderboard: useLeaderboard(),
+    }));
+
+    await waitFor(() => {
+      expect(result.current.rounds.error).toBe("history down");
+      expect(result.current.quests.error).toBe("quests down");
+      expect(result.current.leaderboard.error).toBe("board down");
+    });
+
+    act(() => {
+      result.current.rounds.refetch();
+      result.current.quests.refetch();
+      result.current.leaderboard.refetch();
+    });
+
+    await waitFor(() => {
+      expect(result.current.rounds.items).toHaveLength(1);
+      expect(result.current.quests.items.find((q) => q.id === "daily-login")?.progress).toBe(1);
+      expect(result.current.leaderboard.items).toHaveLength(1);
+    });
+
+    expect(result.current.rounds.error).toBeUndefined();
+    expect(result.current.quests.error).toBeUndefined();
+    expect(result.current.leaderboard.error).toBeUndefined();
+  });
+
+  it("ignores a second retry while a request is already in flight", async () => {
+    let resolveRetry!: (value: RecentGamesResult) => void;
+    const spy = vi
+      .spyOn(ApiClient.prototype, "getRecentGames")
+      .mockResolvedValueOnce({
+        success: false,
+        error: {
+          code: "API_NETWORK_ERROR",
+          message: "first attempt failed",
+          category: "network",
+          severity: "terminal",
+          domain: "api",
+        },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise<RecentGamesResult>((resolve) => {
+            resolveRetry = resolve;
+          }),
+      );
+
+    const { result } = renderHook(() => useSettledRounds("GALICE123"));
+
+    await waitFor(() => {
+      expect(result.current.error).toBe("first attempt failed");
+    });
+
+    act(() => {
+      result.current.refetch();
+    });
+
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(result.current.isLoading).toBe(true);
+
+    act(() => {
+      result.current.refetch();
+    });
+
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveRetry(recentGamesPage([1]));
+    });
+
+    await waitFor(() => {
+      expect(result.current.items).toHaveLength(1);
+    });
+
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(result.current.error).toBeUndefined();
+  });
+
+  it("drops a stale retry response when the wallet changes mid-request", async () => {
+    let resolveStale!: (value: RecentGamesResult) => void;
+    vi.spyOn(ApiClient.prototype, "getRecentGames")
+      .mockResolvedValueOnce({
+        success: false,
+        error: {
+          code: "API_NETWORK_ERROR",
+          message: "A down",
+          category: "network",
+          severity: "terminal",
+          domain: "api",
+        },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise<RecentGamesResult>((resolve) => {
+            resolveStale = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(recentGamesPage([9]));
+
+    const { result, rerender } = renderHook(({ player }) => useSettledRounds(player), {
+      initialProps: { player: "WALLET_A" as string | null },
+    });
+
+    await waitFor(() => {
+      expect(result.current.error).toBe("A down");
+    });
+
+    act(() => {
+      result.current.refetch();
+    });
+
+    rerender({ player: "WALLET_B" });
+
+    await waitFor(() => {
+      expect(result.current.items.map((row) => row.id)).toEqual(["9"]);
+    });
+
+    await act(async () => {
+      resolveStale(recentGamesPage([1, 2]));
+    });
+
+    expect(result.current.items.map((row) => row.id)).toEqual(["9"]);
+    expect(result.current.error).toBeUndefined();
+  });
+});
+
