@@ -32,9 +32,11 @@ export interface LeaderboardEntry {
   rank: number;
   address: string;
   username: string;
-  wins: number;
+  /** Win count reported by the server; null until the backend supplies it. */
+  wins: number | null;
   totalVolumeXlm: number;
-  winRate: string;
+  /** Win rate reported by the server; null until the backend supplies it. */
+  winRate: string | null;
 }
 
 export interface Tournament {
@@ -375,6 +377,10 @@ export function useSettledRounds(
  * calls made while a request is already in flight are ignored so overlapping
  * retries collapse into one request. The board is global, so no wallet
  * identity boundary applies to its rows.
+ *
+ * The backend leaderboard payload carries only rank, address and score, so
+ * `wins` and `winRate` stay null until the server reports them; scores are
+ * never presented as measured win counts or win rates.
  */
 export function useLeaderboard(
   opts?: { game?: string; limit?: number },
@@ -415,9 +421,9 @@ export function useLeaderboard(
               rank: row.rank || idx + 1,
               address: addr,
               username: short,
-              wins: numericScore > 0 ? 1 : 0,
+              wins: null,
               totalVolumeXlm: numericScore,
-              winRate: "100%",
+              winRate: null,
             };
           });
           setItems(mapped);

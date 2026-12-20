@@ -132,7 +132,7 @@ export default function LeaderboardPage() {
                   <div>
                     <dt className="text-[11px] text-muted-foreground">Wins</dt>
                     <dd className="font-mono text-lg font-bold tabular-nums text-foreground">
-                      {player.wins}
+                      {player.wins ?? "—"}
                     </dd>
                   </div>
                   <div>
@@ -209,13 +209,13 @@ export default function LeaderboardPage() {
                       <td className="px-5 py-3.5 text-right font-mono font-semibold tabular-nums text-foreground">
                         <span className="inline-flex items-center gap-1">
                           <Flame className="size-3.5 text-amber-400" aria-hidden />
-                          {player.wins}
+                          {player.wins ?? "—"}
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-right font-mono font-semibold tabular-nums text-primary">
                         <span className="inline-flex items-center gap-1">
                           <TrendingUp className="size-3.5" aria-hidden />
-                          {player.winRate}
+                          {player.winRate ?? "—"}
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-right font-mono font-bold tabular-nums text-foreground">

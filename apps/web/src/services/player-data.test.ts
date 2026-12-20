@@ -395,6 +395,46 @@ describe("useLeaderboard hook", () => {
     expect(result.current.error).toBe("Server unavailable");
     expect(result.current.items).toEqual([]);
   });
+
+  it("never implies fabricated wins or a win rate from scores alone", async () => {
+    vi.spyOn(ApiClient.prototype, "getLeaderboard").mockResolvedValueOnce({
+      success: true,
+      data: [
+        {
+          rank: 1,
+          playerAddress: "GBPOS123456789012345678901234567890123456789012345678",
+          score: "250.75",
+        },
+        {
+          rank: 2,
+          playerAddress: "GBZERO12345678901234567890123456789012345678901234567",
+          score: "0",
+        },
+        {
+          rank: 3,
+          playerAddress: "GBNEGV12345678901234567890123456789012345678901234567",
+          score: "-40",
+        },
+      ],
+    });
+
+    const { result } = renderHook(() => useLeaderboard());
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    expect(result.current.items).toHaveLength(3);
+
+    for (const entry of result.current.items) {
+      expect(entry.wins).toBeNull();
+      expect(entry.winRate).toBeNull();
+    }
+
+    expect(result.current.items[0].totalVolumeXlm).toBe(250.75);
+    expect(result.current.items[1].totalVolumeXlm).toBe(0);
+    expect(result.current.items[2].totalVolumeXlm).toBe(-40);
+  });
 });
 
 describe("useSettledRounds pagination", () => {
