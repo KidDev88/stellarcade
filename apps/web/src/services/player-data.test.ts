@@ -480,7 +480,9 @@ describe("useSettledRounds pagination", () => {
     });
 
     await act(async () => {
-      resolveSecond(recentGamesPage([1, 3], { nextCursor: null, hasNextPage: false }));
+      resolveSecond(
+        recentGamesPage([1, 3, 3, 4, 3, 4], { nextCursor: null, hasNextPage: false }),
+      );
     });
 
     await waitFor(() => {
@@ -488,7 +490,7 @@ describe("useSettledRounds pagination", () => {
     });
 
     expect(spy).toHaveBeenCalledTimes(2);
-    expect(result.current.items.map((row) => row.id)).toEqual(["1", "2", "3"]);
+    expect(result.current.items.map((row) => row.id)).toEqual(["1", "2", "3", "4"]);
     expect(result.current.nextCursor).toBeNull();
     expect(result.current.hasMore).toBe(false);
     expect(result.current.error).toBeUndefined();

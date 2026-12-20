@@ -335,7 +335,11 @@ export function useSettledRounds(
             const seen = new Set(prev.map((row) => row.id));
             const next = (result.data.items || [])
               .map(mapRecentGame)
-              .filter((row) => !seen.has(row.id));
+              .filter((row) => {
+                if (seen.has(row.id)) return false;
+                seen.add(row.id);
+                return true;
+              });
             return next.length > 0 ? [...prev, ...next] : prev;
           });
           const cursorNext = result.data.pagination?.nextCursor || null;
