@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useWalletStatus } from "../hooks/useWalletStatus";
-import { ApiClient, type QuestProgressDto } from "./typed-api-sdk";
+import { ApiClient, type QuestProgressDto, type RecentGameItem } from "./typed-api-sdk";
 
 /**
  * Player-facing data sources and hooks.
@@ -161,86 +161,124 @@ export function mapQuests(dtos?: QuestProgressDto[] | null): Quest[] {
   });
 }
 
+/** Maps a single backend recent-game DTO into a SettledRound record. */
+function mapRecentGame(dto: RecentGameItem): SettledRound {
+  const rawType = String(dto.game_type || "coin-flip").toLowerCase();
+  let gameType: SettledRound["gameType"] = "coinflip";
+  let gameName = "Coin Flip";
+  if (rawType.includes("dice")) {
+    gameType = "dice";
+    gameName = "Verifiable Dice Roll";
+  } else if (rawType.includes("gauntlet") || rawType.includes("prize")) {
+    gameType = "gauntlet";
+    gameName = "Prize Pool Gauntlet";
+  }
+
+  const isWin =
+    String(dto.result || "").toLowerCase() === "win" ||
+    (Number(dto.payout || 0) > 0 && String(dto.status || "") === "resolved");
+
+  return {
+    id: String(dto.chain_game_id || dto.id || ""),
+    game: gameName,
+    gameType,
+    wagerXlm: Number(dto.bet_amount || 0),
+    payoutXlm: Number(dto.payout || 0),
+    outcome: isWin ? "WIN" : "LOSS",
+    settledAt: dto.resolved_at
+      ? new Date(dto.resolved_at).getTime()
+      : dto.created_at
+        ? new Date(dto.created_at).getTime()
+        : Date.now(),
+    serverSeed: String(dto.server_seed || ""),
+    commitHash: String(dto.commit_hash || ""),
+    clientSeed: String(dto.client_seed || ""),
+    nonce: Number(dto.nonce || 0),
+    rangeSize: Number(dto.range_size || 2),
+  };
+}
+
 /**
  * Rounds this wallet has settled.
  * Loads the connected wallet's settled rounds from GET /api/games/recent?player=.
+ *
+ * Pagination is cursor-based: the first page requests fifty rows, and
+ * `loadMore` fetches the next page with the backend cursor and appends rows
+ * whose ids are not already loaded. Outcomes for boundary inputs:
+ * - a response without `pagination` ends the list (`hasMore` stays false);
+ * - an empty or missing `nextCursor` ends the list;
+ * - a `nextCursor` identical to the one just requested is treated as the end
+ *   of the list so a misbehaving server cannot loop forever;
+ * - `loadMore` is a no-op while `hasMore` is false, while no cursor is
+ *   available, while the first page is still loading, or while another
+ *   `loadMore` is already in flight;
+ * - a failed next-page request sets `error`, keeps the loaded rows and the
+ *   cursor unchanged, and can be retried with `loadMore`.
+ *
+ * Returned statistics derived by callers are scoped to the loaded rows only.
  */
 export function useSettledRounds(
   playerOverride?: string | null,
-): Collection<SettledRound> & { error?: string } {
+): Collection<SettledRound> & {
+  error?: string;
+  nextCursor: string | null;
+  hasMore: boolean;
+  isLoadingMore: boolean;
+  loadMore: () => void;
+} {
   const wallet = useWalletStatus();
   const player = playerOverride !== undefined ? playerOverride : wallet.address;
 
   const [items, setItems] = useState<SettledRound[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(player));
   const [error, setError] = useState<string | undefined>(undefined);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+
+  const seqRef = useRef(0);
 
   useEffect(() => {
     let active = true;
+    const seq = ++seqRef.current;
 
     if (!player) {
       setItems([]);
       setIsLoading(false);
       setError(undefined);
+      setNextCursor(null);
+      setHasMore(false);
+      setIsLoadingMore(false);
       return;
     }
 
     setIsLoading(true);
     setError(undefined);
+    setNextCursor(null);
+    setHasMore(false);
+    setIsLoadingMore(false);
 
     const client = new ApiClient();
     client
       .getRecentGames({ player, limit: 50 })
       .then((result) => {
-        if (!active) return;
+        if (!active || seq !== seqRef.current) return;
         if (result.success) {
-          const mapped: SettledRound[] = (result.data.items || []).map((dto) => {
-            const rawType = String(dto.game_type || "coin-flip").toLowerCase();
-            let gameType: SettledRound["gameType"] = "coinflip";
-            let gameName = "Coin Flip";
-            if (rawType.includes("dice")) {
-              gameType = "dice";
-              gameName = "Verifiable Dice Roll";
-            } else if (rawType.includes("gauntlet") || rawType.includes("prize")) {
-              gameType = "gauntlet";
-              gameName = "Prize Pool Gauntlet";
-            }
-
-            const isWin =
-              String(dto.result || "").toLowerCase() === "win" ||
-              (Number(dto.payout || 0) > 0 && String(dto.status || "") === "resolved");
-
-            return {
-              id: String(dto.chain_game_id || dto.id || ""),
-              game: gameName,
-              gameType,
-              wagerXlm: Number(dto.bet_amount || 0),
-              payoutXlm: Number(dto.payout || 0),
-              outcome: isWin ? "WIN" : "LOSS",
-              settledAt: dto.resolved_at
-                ? new Date(dto.resolved_at).getTime()
-                : dto.created_at
-                  ? new Date(dto.created_at).getTime()
-                  : Date.now(),
-              serverSeed: String(dto.server_seed || ""),
-              commitHash: String(dto.commit_hash || ""),
-              clientSeed: String(dto.client_seed || ""),
-              nonce: Number(dto.nonce || 0),
-              rangeSize: Number(dto.range_size || 2),
-            };
-          });
-          setItems(mapped);
+          setItems((result.data.items || []).map(mapRecentGame));
+          const cursor = result.data.pagination?.nextCursor || null;
+          setNextCursor(cursor);
+          setHasMore(cursor !== null);
           setError(undefined);
         } else {
           setError(result.error.message || "Failed to load settled rounds.");
         }
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || seq !== seqRef.current) return;
         setError(err instanceof Error ? err.message : "Failed to load settled rounds.");
       })
       .finally(() => {
-        if (active) {
+        if (active && seq === seqRef.current) {
           setIsLoading(false);
         }
       });
@@ -250,7 +288,47 @@ export function useSettledRounds(
     };
   }, [player]);
 
-  return { items, isLoading, error };
+  const loadMore = () => {
+    if (!player || !hasMore || !nextCursor || isLoading || isLoadingMore) return;
+
+    const cursor = nextCursor;
+    const seq = ++seqRef.current;
+    const isCurrent = () => seq === seqRef.current;
+    setIsLoadingMore(true);
+    setError(undefined);
+
+    const client = new ApiClient();
+    client
+      .getRecentGames({ player, limit: 50, cursor })
+      .then((result) => {
+        if (!isCurrent()) return;
+        if (result.success) {
+          setItems((prev) => {
+            const seen = new Set(prev.map((row) => row.id));
+            const next = (result.data.items || [])
+              .map(mapRecentGame)
+              .filter((row) => !seen.has(row.id));
+            return next.length > 0 ? [...prev, ...next] : prev;
+          });
+          const cursorNext = result.data.pagination?.nextCursor || null;
+          setNextCursor(cursorNext);
+          setHasMore(cursorNext !== null && cursorNext !== cursor);
+        } else {
+          setError(result.error.message || "Failed to load settled rounds.");
+        }
+      })
+      .catch((err) => {
+        if (!isCurrent()) return;
+        setError(err instanceof Error ? err.message : "Failed to load settled rounds.");
+      })
+      .finally(() => {
+        if (isCurrent()) {
+          setIsLoadingMore(false);
+        }
+      });
+  };
+
+  return { items, isLoading, error, nextCursor, hasMore, isLoadingMore, loadMore };
 }
 
 /**

@@ -1,7 +1,45 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { mapQuests, useQuests, useSettledRounds, useLeaderboard } from "./player-data";
 import { ApiClient } from "./typed-api-sdk";
+
+type RecentGamesResult = Awaited<ReturnType<ApiClient["getRecentGames"]>>;
+
+function recentGameDto(id: number) {
+  return {
+    id,
+    chain_game_id: String(id),
+    game_type: "coin-flip",
+    bet_amount: 10,
+    payout: 0,
+    result: "loss",
+    status: "resolved",
+    created_at: "2026-10-17T12:00:00Z",
+    resolved_at: "2026-10-17T12:01:00Z",
+    server_seed: `seed-${id}`,
+    commit_hash: `hash-${id}`,
+    client_seed: `client-${id}`,
+    nonce: id,
+    range_size: 2,
+  };
+}
+
+function recentGamesPage(
+  ids: number[],
+  pagination?: { nextCursor?: string | null; hasNextPage?: boolean },
+): RecentGamesResult {
+  return {
+    success: true,
+    data: {
+      items: ids.map(recentGameDto),
+      page: 1,
+      pageSize: 50,
+      total: ids.length,
+      totalPages: 1,
+      ...(pagination ? { pagination } : {}),
+    },
+  };
+}
 
 vi.mock("../hooks/useWalletStatus", () => ({
   useWalletStatus: vi.fn(() => ({ address: null, status: "DISCONNECTED" })),
@@ -356,6 +394,172 @@ describe("useLeaderboard hook", () => {
 
     expect(result.current.error).toBe("Server unavailable");
     expect(result.current.items).toEqual([]);
+  });
+});
+
+describe("useSettledRounds pagination", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("exposes cursor and loading-more state and appends only distinct next-page rows", async () => {
+    let resolveSecond!: (value: RecentGamesResult) => void;
+    const spy = vi
+      .spyOn(ApiClient.prototype, "getRecentGames")
+      .mockResolvedValueOnce(recentGamesPage([1, 2], { nextCursor: "cursor-1", hasNextPage: true }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<RecentGamesResult>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const { result } = renderHook(() => useSettledRounds("GALICE123"));
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    expect(result.current.nextCursor).toBe("cursor-1");
+    expect(result.current.hasMore).toBe(true);
+    expect(result.current.isLoadingMore).toBe(false);
+
+    act(() => {
+      result.current.loadMore();
+    });
+
+    expect(result.current.isLoadingMore).toBe(true);
+    expect(spy).toHaveBeenLastCalledWith({
+      player: "GALICE123",
+      limit: 50,
+      cursor: "cursor-1",
+    });
+
+    resolveSecond(recentGamesPage([1, 3], { nextCursor: null, hasNextPage: false }));
+
+    await waitFor(() => {
+      expect(result.current.isLoadingMore).toBe(false);
+    });
+
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(result.current.items.map((row) => row.id)).toEqual(["1", "2", "3"]);
+    expect(result.current.nextCursor).toBeNull();
+    expect(result.current.hasMore).toBe(false);
+    expect(result.current.error).toBeUndefined();
+  });
+
+  it("treats a response without pagination as the end of the list and makes loadMore a no-op", async () => {
+    const spy = vi
+      .spyOn(ApiClient.prototype, "getRecentGames")
+      .mockResolvedValueOnce(recentGamesPage([1]));
+
+    const { result } = renderHook(() => useSettledRounds("GALICE123"));
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    expect(result.current.nextCursor).toBeNull();
+    expect(result.current.hasMore).toBe(false);
+
+    act(() => {
+      result.current.loadMore();
+    });
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(result.current.isLoadingMore).toBe(false);
+    expect(result.current.items).toHaveLength(1);
+  });
+
+  it("keeps rows and cursor when the next page fails, then retries with the same cursor", async () => {
+    const spy = vi
+      .spyOn(ApiClient.prototype, "getRecentGames")
+      .mockResolvedValueOnce(recentGamesPage([1, 2], { nextCursor: "cursor-1", hasNextPage: true }))
+      .mockResolvedValueOnce({
+        success: false,
+        error: {
+          code: "API_NETWORK_ERROR",
+          message: "next page failed",
+          category: "network",
+          severity: "terminal",
+          domain: "api",
+        },
+      })
+      .mockResolvedValueOnce(recentGamesPage([3], { nextCursor: null, hasNextPage: false }));
+
+    const { result } = renderHook(() => useSettledRounds("GALICE123"));
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    act(() => {
+      result.current.loadMore();
+    });
+
+    await waitFor(() => {
+      expect(result.current.isLoadingMore).toBe(false);
+    });
+
+    expect(result.current.error).toBe("next page failed");
+    expect(result.current.items).toHaveLength(2);
+    expect(result.current.nextCursor).toBe("cursor-1");
+    expect(result.current.hasMore).toBe(true);
+
+    act(() => {
+      result.current.loadMore();
+    });
+
+    await waitFor(() => {
+      expect(result.current.isLoadingMore).toBe(false);
+    });
+
+    expect(spy).toHaveBeenLastCalledWith({
+      player: "GALICE123",
+      limit: 50,
+      cursor: "cursor-1",
+    });
+    expect(result.current.items.map((row) => row.id)).toEqual(["1", "2", "3"]);
+    expect(result.current.error).toBeUndefined();
+    expect(result.current.hasMore).toBe(false);
+  });
+
+  it("appends beyond fifty rounds without duplicates and stops on a repeated cursor", async () => {
+    const pageOneIds = Array.from({ length: 50 }, (_, i) => i + 1);
+    const pageTwoIds = Array.from({ length: 20 }, (_, i) => i + 41);
+    const spy = vi
+      .spyOn(ApiClient.prototype, "getRecentGames")
+      .mockResolvedValueOnce(recentGamesPage(pageOneIds, { nextCursor: "cursor-1", hasNextPage: true }))
+      .mockResolvedValueOnce(recentGamesPage(pageTwoIds, { nextCursor: "cursor-1", hasNextPage: true }));
+
+    const { result } = renderHook(() => useSettledRounds("GALICE123"));
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    act(() => {
+      result.current.loadMore();
+    });
+
+    await waitFor(() => {
+      expect(result.current.isLoadingMore).toBe(false);
+    });
+
+    expect(result.current.items).toHaveLength(60);
+    const ids = result.current.items.map((row) => row.id);
+    expect(new Set(ids).size).toBe(60);
+    expect(result.current.hasMore).toBe(false);
+
+    act(() => {
+      result.current.loadMore();
+    });
+
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 });
 
