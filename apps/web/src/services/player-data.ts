@@ -215,6 +215,11 @@ function mapRecentGame(dto: RecentGameItem): SettledRound {
  * - a failed next-page request sets `error`, keeps the loaded rows and the
  *   cursor unchanged, and can be retried with `loadMore`.
  *
+ * Rows are identity-tagged with the wallet that loaded them: when `player`
+ * changes, rows from the previous wallet are hidden immediately and are
+ * never shown as belonging to the new wallet, even if the new wallet's
+ * request is still pending or has failed.
+ *
  * Returned statistics derived by callers are scoped to the loaded rows only.
  */
 export function useSettledRounds(
@@ -230,6 +235,7 @@ export function useSettledRounds(
   const player = playerOverride !== undefined ? playerOverride : wallet.address;
 
   const [items, setItems] = useState<SettledRound[]>([]);
+  const [owner, setOwner] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(player));
   const [error, setError] = useState<string | undefined>(undefined);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -244,6 +250,7 @@ export function useSettledRounds(
 
     if (!player) {
       setItems([]);
+      setOwner(null);
       setIsLoading(false);
       setError(undefined);
       setNextCursor(null);
@@ -265,6 +272,7 @@ export function useSettledRounds(
         if (!active || seq !== seqRef.current) return;
         if (result.success) {
           setItems((result.data.items || []).map(mapRecentGame));
+          setOwner(player);
           const cursor = result.data.pagination?.nextCursor || null;
           setNextCursor(cursor);
           setHasMore(cursor !== null);
@@ -289,7 +297,9 @@ export function useSettledRounds(
   }, [player]);
 
   const loadMore = () => {
-    if (!player || !hasMore || !nextCursor || isLoading || isLoadingMore) return;
+    if (!player || owner !== player || !hasMore || !nextCursor || isLoading || isLoadingMore) {
+      return;
+    }
 
     const cursor = nextCursor;
     const seq = ++seqRef.current;
@@ -328,7 +338,15 @@ export function useSettledRounds(
       });
   };
 
-  return { items, isLoading, error, nextCursor, hasMore, isLoadingMore, loadMore };
+  return {
+    items: owner === player ? items : [],
+    isLoading,
+    error,
+    nextCursor,
+    hasMore,
+    isLoadingMore,
+    loadMore,
+  };
 }
 
 /**
@@ -406,6 +424,11 @@ export function useTournaments(): Collection<Tournament> {
  * Quest milestones and per-player progress.
  * Fetches real progress from GET /api/quests?player= when a player address is available.
  * Shows default quest catalog with 0 progress when disconnected.
+ *
+ * Progress is identity-tagged with the wallet that loaded it: when `player`
+ * changes, the previous wallet's progress is replaced by the default catalog
+ * immediately and is never shown as belonging to the new wallet, even while
+ * the new wallet's request is pending or has failed.
  */
 export function useQuests(
   playerOverride?: string | null,
@@ -414,6 +437,7 @@ export function useQuests(
   const player = playerOverride !== undefined ? playerOverride : wallet.address;
 
   const [items, setItems] = useState<Quest[]>(() => mapQuests(null));
+  const [owner, setOwner] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(player));
   const [error, setError] = useState<string | undefined>(undefined);
 
@@ -422,6 +446,7 @@ export function useQuests(
 
     if (!player) {
       setItems(mapQuests(null));
+      setOwner(null);
       setIsLoading(false);
       setError(undefined);
       return;
@@ -437,6 +462,7 @@ export function useQuests(
         if (!active) return;
         if (result.success) {
           setItems(mapQuests(result.data));
+          setOwner(player);
           setError(undefined);
         } else {
           setError(result.error.message || "Failed to load quests.");
@@ -457,7 +483,7 @@ export function useQuests(
     };
   }, [player]);
 
-  return { items, isLoading, error };
+  return { items: owner === player ? items : mapQuests(null), isLoading, error };
 }
 
 /**

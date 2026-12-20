@@ -439,7 +439,9 @@ describe("useSettledRounds pagination", () => {
       cursor: "cursor-1",
     });
 
-    resolveSecond(recentGamesPage([1, 3], { nextCursor: null, hasNextPage: false }));
+    await act(async () => {
+      resolveSecond(recentGamesPage([1, 3], { nextCursor: null, hasNextPage: false }));
+    });
 
     await waitFor(() => {
       expect(result.current.isLoadingMore).toBe(false);
@@ -560,6 +562,136 @@ describe("useSettledRounds pagination", () => {
     });
 
     expect(spy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("wallet transitions clear prior-wallet rows", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("hides wallet A rounds as soon as the wallet changes to B, even when B fails", async () => {
+    let resolveB!: (value: RecentGamesResult) => void;
+    vi.spyOn(ApiClient.prototype, "getRecentGames")
+      .mockResolvedValueOnce(recentGamesPage([1, 2]))
+      .mockImplementationOnce(
+        () =>
+          new Promise<RecentGamesResult>((resolve) => {
+            resolveB = resolve;
+          }),
+      );
+
+    const { result, rerender } = renderHook(({ player }) => useSettledRounds(player), {
+      initialProps: { player: "WALLET_A" },
+    });
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+    expect(result.current.items).toHaveLength(2);
+
+    rerender({ player: "WALLET_B" });
+
+    expect(result.current.items).toEqual([]);
+    expect(result.current.isLoading).toBe(true);
+
+    await act(async () => {
+      resolveB({
+        success: false,
+        error: {
+          code: "API_NETWORK_ERROR",
+          message: "B failed",
+          category: "network",
+          severity: "terminal",
+          domain: "api",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    expect(result.current.items).toEqual([]);
+    expect(result.current.error).toBe("B failed");
+  });
+
+  it("clears rounds when the wallet disconnects", async () => {
+    vi.spyOn(ApiClient.prototype, "getRecentGames").mockResolvedValueOnce(
+      recentGamesPage([1, 2]),
+    );
+
+    const { result, rerender } = renderHook(({ player }) => useSettledRounds(player), {
+      initialProps: { player: "WALLET_A" as string | null },
+    });
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+    expect(result.current.items).toHaveLength(2);
+
+    rerender({ player: null });
+
+    expect(result.current.items).toEqual([]);
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.error).toBeUndefined();
+  });
+
+  it("never shows wallet A quest progress as wallet B progress", async () => {
+    let resolveB!: (value: Awaited<ReturnType<ApiClient["getQuests"]>>) => void;
+    vi.spyOn(ApiClient.prototype, "getQuests")
+      .mockResolvedValueOnce({
+        success: true,
+        data: [
+          { questId: "daily-login", progress: 1, target: 1, claimed: false, streak: 1 },
+          { questId: "play-5-games", progress: 4, target: 5, claimed: false, streak: 0 },
+        ],
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveB = resolve;
+          }),
+      );
+
+    const { result, rerender } = renderHook(({ player }) => useQuests(player), {
+      initialProps: { player: "WALLET_A" },
+    });
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+    expect(result.current.items.find((q) => q.id === "play-5-games")?.progress).toBe(4);
+
+    rerender({ player: "WALLET_B" });
+
+    const pending = result.current.items.find((q) => q.id === "play-5-games");
+    expect(pending?.progress).toBe(0);
+    expect(result.current.items.every((q) => q.progress === 0)).toBe(true);
+
+    await act(async () => {
+      resolveB({
+        success: false,
+        error: {
+          code: "API_NETWORK_ERROR",
+          message: "B failed",
+          category: "network",
+          severity: "terminal",
+          domain: "api",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    expect(result.current.items.every((q) => q.progress === 0)).toBe(true);
+    expect(result.current.error).toBe("B failed");
   });
 });
 
