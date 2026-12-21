@@ -2,7 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { History, ShieldCheck, Coins, Dices, Trophy } from "lucide-react";
+import { History, ShieldCheck, Coins, Dices, Trophy, HelpCircle } from "lucide-react";
 import { motion } from "framer-motion";
 
 import { Button } from "../../../src/components/ui/button";
@@ -16,7 +16,35 @@ const GAME_ICON: Record<SettledRound["gameType"], React.ElementType> = {
   coinflip: Coins,
   dice: Dices,
   gauntlet: Trophy,
+  unknown: HelpCircle,
 };
+
+/** Proof navigation requires every commit-reveal field to be present and valid. */
+function hasCompleteProof(round: SettledRound): boolean {
+  return (
+    round.serverSeed.trim().length > 0 &&
+    round.commitHash.trim().length > 0 &&
+    round.clientSeed.trim().length > 0 &&
+    round.nonce !== null &&
+    Number.isSafeInteger(round.nonce) &&
+    round.nonce >= 0 &&
+    round.rangeSize !== null &&
+    Number.isSafeInteger(round.rangeSize) &&
+    round.rangeSize >= 1
+  );
+}
+
+/** Encodes proof fields so reserved characters cannot alter the query shape. */
+function proofHref(round: SettledRound): string {
+  const params = new URLSearchParams({
+    serverSeed: round.serverSeed,
+    commitHash: round.commitHash,
+    clientSeed: round.clientSeed,
+    nonce: String(round.nonce),
+    rangeSize: String(round.rangeSize),
+  });
+  return `/verify?${params.toString()}`;
+}
 
 export default function HistoryPage() {
   const { items: rounds, isLoading, error } = useSettledRounds();
@@ -120,6 +148,7 @@ export default function HistoryPage() {
                 {rounds.map((m) => {
                   const Icon = GAME_ICON[m.gameType];
                   const isWin = m.outcome === "WIN";
+                  const proofReady = hasCompleteProof(m);
                   return (
                     <tr key={m.id} className="transition-colors hover:bg-primary/5">
                       <td className="px-5 py-3.5">
@@ -159,17 +188,23 @@ export default function HistoryPage() {
                         {m.payoutXlm > 0 ? `+${m.payoutXlm} XLM` : "0 XLM"}
                       </td>
                       <td className="px-5 py-3.5 text-muted-foreground">
-                        {new Date(m.settledAt).toLocaleString()}
+                        {m.settledAt === null
+                          ? "Unknown settlement time"
+                          : new Date(m.settledAt).toLocaleString()}
                       </td>
                       <td className="px-5 py-3.5 text-right">
-                        <Button asChild variant="outline" size="sm">
-                          <Link
-                            href={`/verify?serverSeed=${m.serverSeed}&commitHash=${m.commitHash}&clientSeed=${m.clientSeed}&nonce=${m.nonce}&rangeSize=${m.rangeSize}`}
-                          >
-                            <ShieldCheck className="text-primary" />
-                            Verify Proof
-                          </Link>
-                        </Button>
+                        {proofReady ? (
+                          <Button asChild variant="outline" size="sm">
+                            <Link href={proofHref(m)}>
+                              <ShieldCheck className="text-primary" />
+                              Verify Proof
+                            </Link>
+                          </Button>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">
+                            Proof data unavailable for this round
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );

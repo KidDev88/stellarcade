@@ -15,17 +15,67 @@ import { ApiClient, type QuestProgressDto, type RecentGameItem } from "./typed-a
 export interface SettledRound {
   id: string;
   game: string;
-  gameType: "coinflip" | "dice" | "gauntlet";
+  gameType: "coinflip" | "dice" | "gauntlet" | "unknown";
   wagerXlm: number;
   payoutXlm: number;
   outcome: "WIN" | "LOSS";
-  settledAt: number;
+  /** Epoch ms of settlement, or null when the backend supplied no usable time. */
+  settledAt: number | null;
   /** Commit-reveal proof material, for deep-linking into /verify. */
   serverSeed: string;
   commitHash: string;
   clientSeed: string;
-  nonce: number;
-  rangeSize: number;
+  /** Published values from the API, or null when missing or invalid. */
+  nonce: number | null;
+  rangeSize: number | null;
+}
+
+/** Parses a backend timestamp into epoch ms, or null when absent/invalid. */
+export function parseSettledAt(value?: string | null): number | null {
+  if (!value) return null;
+  const time = new Date(value).getTime();
+  return Number.isNaN(time) ? null : time;
+}
+
+const GAME_IDENTITY = [
+  { aliases: ["coin-flip", "coin_flip", "coinflip"], gameType: "coinflip", game: "Coin Flip" },
+  {
+    aliases: ["dice", "dice-roll", "dice_roll", "verifiable-dice-roll", "verifiable_dice_roll"],
+    gameType: "dice",
+    game: "Verifiable Dice Roll",
+  },
+  {
+    aliases: ["gauntlet", "prize-pool-gauntlet", "prize_pool_gauntlet"],
+    gameType: "gauntlet",
+    game: "Prize Pool Gauntlet",
+  },
+] satisfies Array<{ aliases: string[]; gameType: SettledRound["gameType"]; game: string }>;
+
+/** Keeps an explicit integer, without substituting values for missing DTO fields. */
+function readProofInteger(value: unknown, minimum: number): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum
+    ? value
+    : null;
+}
+
+/** Preserve backend text verbatim for navigation; blank or non-text data is unavailable. */
+function readProofText(value: unknown): string {
+  return typeof value === "string" && value.trim() !== "" ? value : "";
+}
+
+/**
+ * Maps a raw backend game_type onto a supported identity. Unknown or missing
+ * types keep the backend's own label instead of being assumed to be Coin Flip.
+ */
+export function resolveGameIdentity(rawGameType?: string | null): {
+  gameType: SettledRound["gameType"];
+  game: string;
+} {
+  const raw = String(rawGameType || "").trim().toLowerCase();
+  if (!raw) return { gameType: "unknown", game: "Unknown Game" };
+  const hit = GAME_IDENTITY.find((entry) => entry.aliases.includes(raw));
+  if (hit) return { gameType: hit.gameType, game: hit.game };
+  return { gameType: "unknown", game: `Unknown Game (${rawGameType})` };
 }
 
 export interface LeaderboardEntry {
@@ -55,7 +105,8 @@ export interface Quest {
   id: string;
   title: string;
   category: "Daily" | "Weekly" | "Special";
-  xpReward: number;
+  /** XP the server awards; null when no verified reward is published. */
+  xpReward: number | null;
   progress: number;
   total: number;
   completed: boolean;
@@ -117,6 +168,8 @@ export const KNOWN_QUESTS: Record<string, QuestMetadata> = {
  * Maps raw backend QuestProgressDto objects to frontend Quest records.
  * When dtos is null/undefined or empty (e.g. no wallet connected), default
  * catalog definitions are returned with zero progress.
+ * Quest ids missing from KNOWN_QUESTS get `xpReward: null` — the backend
+ * publishes no reward for them, so none is inferred.
  * Rewards are never marked as claimable here because reward minting is coming soon.
  */
 export function mapQuests(dtos?: QuestProgressDto[] | null): Quest[] {
@@ -135,46 +188,36 @@ export function mapQuests(dtos?: QuestProgressDto[] | null): Quest[] {
   }
 
   return dtos.map((dto) => {
-    const meta = KNOWN_QUESTS[dto.questId] ?? {
-      title: dto.questId
-        .replace(/-/g, " ")
-        .replace(/\b\w/g, (c) => c.toUpperCase()),
-      category: "Special",
-      xpReward: 100,
-      total: dto.target || 1,
-      desc: `Complete the ${dto.questId} quest.`,
-    };
-
-    const target = dto.target > 0 ? dto.target : meta.total;
+    const meta = KNOWN_QUESTS[dto.questId];
+    const target = dto.target > 0 ? dto.target : (meta?.total ?? 1);
     const progress = Math.max(0, dto.progress);
     const completed = progress >= target;
 
     return {
       id: dto.questId,
-      title: meta.title,
-      category: meta.category,
-      xpReward: meta.xpReward,
+      title: meta
+        ? meta.title
+        : dto.questId
+            .replace(/-/g, " ")
+            .replace(/\b\w/g, (c) => c.toUpperCase()),
+      category: meta ? meta.category : "Special",
+      // The backend quest DTO carries no reward field, so an unknown quest
+      // has no verified payout — never infer one from the quest id.
+      xpReward: meta ? meta.xpReward : null,
       progress,
       total: target,
       completed,
       claimed: Boolean(dto.claimed),
-      desc: meta.desc,
+      desc: meta
+        ? meta.desc
+        : "The server has not published a definition or reward for this quest yet.",
     };
   });
 }
 
 /** Maps a single backend recent-game DTO into a SettledRound record. */
 function mapRecentGame(dto: RecentGameItem): SettledRound {
-  const rawType = String(dto.game_type || "coin-flip").toLowerCase();
-  let gameType: SettledRound["gameType"] = "coinflip";
-  let gameName = "Coin Flip";
-  if (rawType.includes("dice")) {
-    gameType = "dice";
-    gameName = "Verifiable Dice Roll";
-  } else if (rawType.includes("gauntlet") || rawType.includes("prize")) {
-    gameType = "gauntlet";
-    gameName = "Prize Pool Gauntlet";
-  }
+  const { gameType, game: gameName } = resolveGameIdentity(dto.game_type);
 
   const isWin =
     String(dto.result || "").toLowerCase() === "win" ||
@@ -187,16 +230,12 @@ function mapRecentGame(dto: RecentGameItem): SettledRound {
     wagerXlm: Number(dto.bet_amount || 0),
     payoutXlm: Number(dto.payout || 0),
     outcome: isWin ? "WIN" : "LOSS",
-    settledAt: dto.resolved_at
-      ? new Date(dto.resolved_at).getTime()
-      : dto.created_at
-        ? new Date(dto.created_at).getTime()
-        : Date.now(),
-    serverSeed: String(dto.server_seed || ""),
-    commitHash: String(dto.commit_hash || ""),
-    clientSeed: String(dto.client_seed || ""),
-    nonce: Number(dto.nonce || 0),
-    rangeSize: Number(dto.range_size || 2),
+    settledAt: parseSettledAt(dto.resolved_at) ?? parseSettledAt(dto.created_at),
+    serverSeed: readProofText(dto.server_seed),
+    commitHash: readProofText(dto.commit_hash),
+    clientSeed: readProofText(dto.client_seed),
+    nonce: readProofInteger(dto.nonce, 0),
+    rangeSize: readProofInteger(dto.range_size, 1),
   };
 }
 

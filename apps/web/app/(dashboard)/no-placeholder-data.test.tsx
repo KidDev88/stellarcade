@@ -1,12 +1,13 @@
 import React from "react";
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import HistoryPage from "./history/page";
 import LeaderboardPage from "./leaderboard/page";
 import QuestsPage from "./quests/page";
 import RewardsPage from "./rewards/page";
 import TournamentsPage from "./tournaments/page";
+import { ApiClient } from "../../src/services/typed-api-sdk";
 
 /**
  * Guard against sample data creeping back into player-facing surfaces.
@@ -19,11 +20,6 @@ import TournamentsPage from "./tournaments/page";
  */
 
 const PAGES = [
-  {
-    name: "leaderboard",
-    Page: LeaderboardPage,
-    empty: /Nobody on the board yet/i,
-  },
   { name: "history", Page: HistoryPage, empty: /No rounds settled yet/i },
   {
     name: "tournaments",
@@ -66,6 +62,44 @@ describe.each(PAGES)("$name page with no data source", ({ Page, empty }) => {
     const { container } = render(<Page />);
     // Any "<number> XLM" on these pages would be an invented amount: none of
     // them has a funded source yet.
+    expect(container.textContent ?? "").not.toMatch(/\d[\d,.]*\s*XLM/);
+  });
+});
+
+/**
+ * The leaderboard only shows its empty copy after the ranking request
+ * resolves successfully, so this suite answers that request with a real
+ * empty response instead of rendering synchronously.
+ */
+describe("leaderboard page with no data source", () => {
+  beforeEach(() => {
+    vi.spyOn(ApiClient.prototype, "getLeaderboard").mockResolvedValue({
+      success: true,
+      data: [],
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders an empty state explaining what is missing", async () => {
+    render(<LeaderboardPage />);
+    expect(await screen.findByText(/Nobody on the board yet/i)).toBeInTheDocument();
+  });
+
+  it("renders none of the removed demo fixtures", async () => {
+    const { container } = render(<LeaderboardPage />);
+    await screen.findByText(/Nobody on the board yet/i);
+    const text = container.textContent ?? "";
+    for (const fixture of REMOVED_FIXTURES) {
+      expect(text).not.toContain(fixture);
+    }
+  });
+
+  it("shows no XLM balance figure", async () => {
+    const { container } = render(<LeaderboardPage />);
+    await screen.findByText(/Nobody on the board yet/i);
     expect(container.textContent ?? "").not.toMatch(/\d[\d,.]*\s*XLM/);
   });
 });

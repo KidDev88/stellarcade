@@ -24,10 +24,11 @@ export default function QuestsPage() {
   const quests = loadedQuests;
   const hasQuests = quests.length > 0;
 
-  // XP is only ever the sum of quests actually claimed.
+  // XP is only ever the sum of quests actually claimed; quests whose reward
+  // the server never published (xpReward: null) contribute nothing.
   const totalEarnedXp = quests
     .filter((q) => q.claimed)
-    .reduce((sum, q) => sum + q.xpReward, 0);
+    .reduce((sum, q) => sum + (q.xpReward ?? 0), 0);
   const completedCount = quests.filter((q) => q.completed).length;
 
   return (
@@ -114,9 +115,15 @@ export default function QuestsPage() {
                     >
                       {q.category}
                     </Badge>
-                    <span className="font-mono text-xs font-bold text-primary">
-                      +{q.xpReward} XP
-                    </span>
+                    {q.xpReward === null ? (
+                      <span className="font-mono text-xs font-bold text-muted-foreground">
+                        XP unavailable
+                      </span>
+                    ) : (
+                      <span className="font-mono text-xs font-bold text-primary">
+                        +{q.xpReward} XP
+                      </span>
+                    )}
                   </div>
 
                   <h2 className="mt-2 text-base font-bold text-foreground">

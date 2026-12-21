@@ -8,17 +8,29 @@ import { motion } from "framer-motion";
 import { Button } from "../../../src/components/ui/button";
 import { EmptyState } from "../../../src/components/ui/empty-state";
 import { PageHeader } from "../../../src/components/ui/page-header";
-import { LeaderboardPrizeTicker } from "../../../src/components";
 import { cn } from "../../../src/lib/utils";
 import { useWalletStatus } from "../../../src/hooks/useWalletStatus";
 import { useLeaderboard } from "../../../src/services/player-data";
 
 const TIMEFRAMES = [
-  { id: "weekly", label: "Weekly Epoch" },
-  { id: "all_time", label: "All-Time" },
+  {
+    id: "weekly",
+    label: "Weekly Epoch",
+    supported: false,
+    reason:
+      "Weekly rankings are not available yet — the leaderboard API ranks all-time net winnings only.",
+  },
+  {
+    id: "all_time",
+    label: "All-Time",
+    supported: true,
+    reason: "Matches the leaderboard query, which ranks all-time net winnings.",
+  },
 ] as const;
 
 type Timeframe = (typeof TIMEFRAMES)[number]["id"];
+
+const UNSUPPORTED_TIMEFRAME_REASON = TIMEFRAMES.find((option) => !option.supported)?.reason ?? "";
 
 const PODIUM_MEDALS = ["🥇", "🥈", "🥉"];
 
@@ -27,7 +39,7 @@ function shortAddress(address: string, lead = 6) {
 }
 
 export default function LeaderboardPage() {
-  const [timeframe, setTimeframe] = useState<Timeframe>("weekly");
+  const [timeframe, setTimeframe] = useState<Timeframe>("all_time");
   const { address: connectedAddress } = useWalletStatus();
   const { items: entries, isLoading, error } = useLeaderboard();
 
@@ -45,28 +57,38 @@ export default function LeaderboardPage() {
         title="Arcade Leaderboard"
         description="Track top-performing players across Coinflip Duels, Dice Rolls, and Tournament Brackets on Stellar."
         actions={
-          <div
-            role="group"
-            aria-label="Leaderboard timeframe"
-            className="flex rounded-lg border border-border bg-background/50 p-0.5"
-          >
-            {TIMEFRAMES.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                onClick={() => setTimeframe(option.id)}
-                aria-pressed={timeframe === option.id}
-                disabled={!hasEntries}
-                className={cn(
-                  "rounded-md px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                  timeframe === option.id
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {option.label}
-              </button>
-            ))}
+          <div className="flex flex-col items-end gap-1.5">
+            <div
+              role="group"
+              aria-label="Leaderboard timeframe"
+              className="flex rounded-lg border border-border bg-background/50 p-0.5"
+            >
+              {TIMEFRAMES.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => setTimeframe(option.id)}
+                  aria-pressed={timeframe === option.id}
+                  aria-describedby={option.supported ? undefined : "leaderboard-timeframe-note"}
+                  disabled={!option.supported || !hasEntries}
+                  title={option.reason}
+                  className={cn(
+                    "rounded-md px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                    timeframe === option.id
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <p
+              id="leaderboard-timeframe-note"
+              className="max-w-80 text-right text-[11px] leading-snug text-muted-foreground"
+            >
+              {UNSUPPORTED_TIMEFRAME_REASON}
+            </p>
           </div>
         }
       />
@@ -75,14 +97,18 @@ export default function LeaderboardPage() {
         <section className="rounded-2xl border border-border bg-card/60 p-6 text-center text-sm text-destructive backdrop-blur-sm">
           {error}
         </section>
+      ) : isLoading ? (
+        <section
+          data-testid="leaderboard-loading"
+          className="rounded-2xl border border-border bg-card/60 p-8 text-center backdrop-blur-sm"
+        >
+          <div className="flex flex-col items-center justify-center gap-2 text-muted-foreground">
+            <div className="size-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+            <p className="text-xs font-medium">Loading rankings from network…</p>
+          </div>
+        </section>
       ) : !hasEntries ? (
         <section className="rounded-2xl border border-border bg-card/60 backdrop-blur-sm">
-          {isLoading && (
-            <div className="flex flex-col items-center justify-center gap-2 pt-8 pb-2 text-muted-foreground">
-              <div className="size-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-              <p className="text-xs font-medium">Loading rankings from network…</p>
-            </div>
-          )}
           <EmptyState
             size="lg"
             icon={Trophy}
@@ -97,11 +123,21 @@ export default function LeaderboardPage() {
         </section>
       ) : (
         <>
-          <LeaderboardPrizeTicker
-            prizePoolXlm={entries.reduce((sum, player) => sum + player.totalVolumeXlm, 0) * 0.1}
-            targetResetTs={new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()}
-            topPrizes={[50, 30, 20]}
-          />
+          {/* No verified prize configuration exists yet (the prize-pool
+              contract is still a stub), so prizes render as unavailable
+              instead of a pool inferred from score volume or a rolling clock. */}
+          <section
+            data-testid="leaderboard-prize-unavailable"
+            aria-label="Leaderboard prizes"
+            className="rounded-2xl border border-border bg-card/60 p-5 backdrop-blur-sm"
+          >
+            <h2 className="text-sm font-semibold text-foreground">Prizes unavailable</h2>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              This board has no verified prize configuration yet, so no prize pool, split or
+              reset schedule is shown. Prizes appear here once a verified configuration is
+              published.
+            </p>
+          </section>
 
           {/* Podium */}
           <div className="grid gap-4 md:grid-cols-3">

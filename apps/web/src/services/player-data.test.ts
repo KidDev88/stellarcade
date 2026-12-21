@@ -1,6 +1,13 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { mapQuests, useQuests, useSettledRounds, useLeaderboard } from "./player-data";
+import {
+  mapQuests,
+  parseSettledAt,
+  resolveGameIdentity,
+  useQuests,
+  useSettledRounds,
+  useLeaderboard,
+} from "./player-data";
 import { ApiClient } from "./typed-api-sdk";
 
 type RecentGamesResult = Awaited<ReturnType<ApiClient["getRecentGames"]>>;
@@ -101,6 +108,7 @@ describe("mapQuests", () => {
     expect(login?.total).toBe(1);
     expect(login?.completed).toBe(true);
     expect(login?.claimed).toBe(true);
+    expect(login?.xpReward).toBe(50);
 
     const play = mapped.find((q) => q.id === "play-5-games");
     expect(play).toBeDefined();
@@ -108,6 +116,7 @@ describe("mapQuests", () => {
     expect(play?.total).toBe(5);
     expect(play?.completed).toBe(false);
     expect(play?.claimed).toBe(false);
+    expect(play?.xpReward).toBe(150);
 
     const win = mapped.find((q) => q.id === "win-3-games");
     expect(win).toBeDefined();
@@ -115,6 +124,7 @@ describe("mapQuests", () => {
     expect(win?.total).toBe(3);
     expect(win?.completed).toBe(true);
     expect(win?.claimed).toBe(false);
+    expect(win?.xpReward).toBe(250);
 
     const custom = mapped.find((q) => q.id === "community-challenge");
     expect(custom).toBeDefined();
@@ -122,6 +132,74 @@ describe("mapQuests", () => {
     expect(custom?.progress).toBe(8);
     expect(custom?.total).toBe(10);
     expect(custom?.completed).toBe(false);
+    // Unknown quest ids carry no server-published reward: never a fabricated XP amount.
+    expect(custom?.xpReward).toBeNull();
+    expect(custom?.desc).toMatch(/not published/i);
+  });
+
+  it("marks rewards unavailable for unknown quests instead of inventing XP", () => {
+    const [unknown] = mapQuests([
+      {
+        questId: "mystery-quest",
+        progress: 0,
+        target: 3,
+        claimed: false,
+        streak: 0,
+      },
+    ]);
+
+    expect(unknown.id).toBe("mystery-quest");
+    expect(unknown.title).toBe("Mystery Quest");
+    expect(unknown.total).toBe(3);
+    expect(unknown.xpReward).toBeNull();
+    expect(unknown.xpReward).not.toBe(100);
+
+    const catalog = mapQuests(null);
+    expect(catalog.find((q) => q.id === "daily-login")?.xpReward).toBe(50);
+    expect(catalog.find((q) => q.id === "play-5-games")?.xpReward).toBe(150);
+    expect(catalog.find((q) => q.id === "win-3-games")?.xpReward).toBe(250);
+  });
+});
+
+describe("resolveGameIdentity", () => {
+  it("maps supported backend types onto their known identities", () => {
+    expect(resolveGameIdentity("coin-flip")).toEqual({ gameType: "coinflip", game: "Coin Flip" });
+    expect(resolveGameIdentity("dice")).toEqual({
+      gameType: "dice",
+      game: "Verifiable Dice Roll",
+    });
+    expect(resolveGameIdentity("prize-pool-gauntlet")).toEqual({
+      gameType: "gauntlet",
+      game: "Prize Pool Gauntlet",
+    });
+  });
+
+  it("keeps unfamiliar and missing types as unknown instead of claiming Coin Flip", () => {
+    for (const raw of ["blackjack", "coin-toss-deluxe", "dice-challenge", "weekly-prize"]) {
+      expect(resolveGameIdentity(raw)).toEqual({ gameType: "unknown", game: `Unknown Game (${raw})` });
+    }
+    expect(resolveGameIdentity(" COIN_FLIP ").gameType).toBe("coinflip");
+
+    for (const missing of [null, undefined, "", "   "]) {
+      const identity = resolveGameIdentity(missing);
+      expect(identity.gameType).toBe("unknown");
+      expect(identity.game).toBe("Unknown Game");
+      expect(identity.game).not.toContain("Coin Flip");
+    }
+  });
+});
+
+describe("parseSettledAt", () => {
+  it("parses valid server timestamps into epoch milliseconds", () => {
+    expect(parseSettledAt("2026-10-17T12:01:00Z")).toBe(Date.parse("2026-10-17T12:01:00Z"));
+  });
+
+  it("returns null for absent and invalid timestamps", () => {
+    expect(parseSettledAt(null)).toBeNull();
+    expect(parseSettledAt(undefined)).toBeNull();
+    expect(parseSettledAt("")).toBeNull();
+    expect(parseSettledAt("not-a-timestamp")).toBeNull();
+    expect(parseSettledAt("2026-13-45T99:99:99Z")).toBeNull();
   });
 });
 
@@ -324,6 +402,138 @@ describe("useSettledRounds hook", () => {
     expect(result.current.error).toBe("Failed to load history");
     expect(result.current.items).toEqual([]);
   });
+
+  it("keeps absent proof metadata unavailable without discarding explicit zero", async () => {
+    const dto = {
+      id: 1,
+      game_type: "coin-flip",
+      bet_amount: 1,
+      result: "loss",
+      status: "resolved",
+      created_at: "",
+      server_seed: " sample seed ",
+      commit_hash: "sample",
+      client_seed: "sample client",
+    };
+    vi.spyOn(ApiClient.prototype, "getRecentGames").mockResolvedValueOnce({
+      success: true,
+      data: {
+        items: [
+          dto,
+          { ...dto, id: 2, nonce: 0, range_size: 2 },
+          { ...dto, id: 3, nonce: -1, range_size: 0, client_seed: "   " },
+        ],
+        total: 3,
+        page: 1,
+        pageSize: 10,
+        totalPages: 1,
+      },
+    });
+
+    const { result } = renderHook(() => useSettledRounds("GALICE123"));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.items).toMatchObject([
+      { nonce: null, rangeSize: null },
+      { nonce: 0, rangeSize: 2, serverSeed: " sample seed " },
+      { nonce: null, rangeSize: null, clientSeed: "" },
+    ]);
+  });
+
+  it("falls back to created_at when resolved_at is missing", async () => {
+    vi.spyOn(ApiClient.prototype, "getRecentGames").mockResolvedValueOnce({
+      success: true,
+      data: {
+        items: [
+          {
+            id: 1,
+            chain_game_id: "70",
+            game_type: "coin-flip",
+            bet_amount: 1,
+            payout: 0,
+            result: "loss",
+            status: "resolved",
+            created_at: "2026-10-17T12:00:00Z",
+            resolved_at: null,
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 10,
+        totalPages: 1,
+      },
+    });
+
+    const { result } = renderHook(() => useSettledRounds("GALICE123"));
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    expect(result.current.items[0].settledAt).toBe(Date.parse("2026-10-17T12:00:00Z"));
+  });
+
+  it("reports unknown settlement time and game identity instead of fabricating them", async () => {
+    // Only Date is faked so waitFor's real timers keep working. The old code
+    // stamped Date.now() onto rows with no timestamps; a moved clock must not
+    // produce a settlement time that the backend never sent.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2030-01-01T00:00:00Z"));
+
+    try {
+      vi.spyOn(ApiClient.prototype, "getRecentGames").mockResolvedValueOnce({
+        success: true,
+        data: {
+          items: [
+            {
+              id: 1,
+              chain_game_id: "71",
+              game_type: "plinko",
+              bet_amount: 2,
+              payout: 0,
+              result: "loss",
+              status: "resolved",
+              created_at: "",
+            },
+            {
+              id: 2,
+              chain_game_id: "72",
+              game_type: "",
+              bet_amount: 2,
+              payout: 0,
+              result: "loss",
+              status: "resolved",
+              created_at: "not-a-timestamp",
+            },
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 10,
+          totalPages: 1,
+        },
+      });
+
+      const { result, rerender } = renderHook(() => useSettledRounds("GALICE123"));
+
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+      });
+
+      expect(result.current.items).toHaveLength(2);
+      expect(result.current.items[0].gameType).toBe("unknown");
+      expect(result.current.items[0].game).toBe("Unknown Game (plinko)");
+      expect(result.current.items[0].settledAt).toBeNull();
+      expect(result.current.items[1].game).not.toBe("Coin Flip");
+      expect(result.current.items[1].settledAt).toBeNull();
+
+      vi.setSystemTime(new Date("2030-06-01T00:00:00Z"));
+      rerender();
+
+      expect(result.current.items[0].settledAt).toBeNull();
+      expect(result.current.items[1].settledAt).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("useLeaderboard hook", () => {
@@ -494,6 +704,40 @@ describe("useSettledRounds pagination", () => {
     expect(result.current.nextCursor).toBeNull();
     expect(result.current.hasMore).toBe(false);
     expect(result.current.error).toBeUndefined();
+  });
+
+  it("preserves honest labels and missing metadata when appending a cursor page", async () => {
+    const getRecentGames = vi.spyOn(ApiClient.prototype, "getRecentGames");
+    const next = recentGamesPage([2, 2]);
+    if (!next.success) throw new Error("Expected a successful recent-games fixture");
+    next.data.items[0] = {
+      ...recentGameDto(2),
+      game_type: "dice-variant",
+      resolved_at: "not-a-timestamp",
+      created_at: "",
+    };
+    delete (next.data.items[0] as Partial<(typeof next.data.items)[number]>).nonce;
+    delete (next.data.items[0] as Partial<(typeof next.data.items)[number]>).range_size;
+    next.data.items[0].server_seed = "  ";
+    getRecentGames
+      .mockResolvedValueOnce(recentGamesPage([1], { nextCursor: "cursor-1" }))
+      .mockResolvedValueOnce(next);
+
+    const { result } = renderHook(() => useSettledRounds("GPLAYER"));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.items[0]).toMatchObject({ id: "1", gameType: "coinflip", nonce: 1, rangeSize: 2 });
+    act(() => result.current.loadMore());
+    await waitFor(() => expect(result.current.items).toHaveLength(2));
+    expect(result.current.items[1]).toMatchObject({
+      id: "2",
+      gameType: "unknown",
+      game: "Unknown Game (dice-variant)",
+      settledAt: null,
+      serverSeed: "",
+      nonce: null,
+      rangeSize: null,
+    });
+    expect(result.current.hasMore).toBe(false);
   });
 
   it("treats a response without pagination as the end of the list and makes loadMore a no-op", async () => {
